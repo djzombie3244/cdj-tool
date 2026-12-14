@@ -101,3 +101,25 @@ def test_disk_test_stops_on_unreadable_source_or_readonly_stick(tmp_path, monkey
         assert e.code == "DYSK_TEST" and "zapisu" in e.user_message
     else:
         raise AssertionError("brak bledu przy nieudanym zapisie")
+
+
+def test_wolny_pierwszy_pomiar_jest_powtarzany(tmp_path, monkeypatch):
+    """Jeden wolny pomiar (pendrive konczy poprzedni zapis) nie daje ostrzezenia, gdy kolejny jest szybki."""
+    usb, src = tmp_path / "usb", tmp_path / "src"
+    usb.mkdir()
+    src.mkdir()
+    (src / "a.mp3").write_bytes(b"x" * 1000)
+    monkeypatch.setattr(silnik, "system_plikow", lambda root: "msdos")
+    prawdziwy, wywolania = silnik.os.fsync, []
+
+    def fsync(fd):
+        wywolania.append(fd)
+        if len(wywolania) == 1:
+            silnik.time.sleep(1.0)  # 1 MB w 1 s: ponizej progu
+        return prawdziwy(fd)
+
+    monkeypatch.setattr(silnik.os, "fsync", fsync)
+    w = silnik.test_dysku(str(usb), str(src), ["a.mp3"], rozmiar=1024 * 1024)
+    assert len(wywolania) == 2
+    assert w["zapis_mb_s"] >= silnik.PROG_WOLNEGO_ZAPISU_MB_S
+    assert not [o for o in w["ostrzezenia"] if "MB/s" in o]

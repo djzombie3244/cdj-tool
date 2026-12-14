@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 - 2026
+- **Player settings on the stick (My Settings)** (*Tools*): choose PLAY MODE, HOT CUE AUTO LOAD, QUANTIZE, MASTER TEMPO, TEMPO RANGE, BEAT JUMP and other UTILITY settings and write them to the stick as the `MYSETTING.DAT` files rekordbox exports. A CDJ-2000 with the RaftTone mod 1.2+ loads them with MENU/UTILITY → MY SETTINGS → LOAD (or by itself with AUTO LOAD MY SETTINGS); CDJ-2000NXS2 and CDJ-3000 read them too. They stay on the stick when its contents are replaced.
+- **Coloured cues:** hot cues and memory cues get rekordbox colours from their role (start green, groove blue, drop red, break aqua, lift yellow, outro orange); players and mods that show cue colours display them. In the editor, click a cue's letter to change its colour.
+- **Play history from the deck** (*Tools*): shows the HISTORY lists the player wrote to the stick, copies them or saves them as TXT and CSV. Before every write, the history is also saved to Documents/CDJ-Tool-historia, so it is not lost when the library is replaced.
+- **Faster analysis:** the beat network reuses its work when it checks more windows of a track (about 30% less time), with the same results.
+- **Slow USB warning:** the write test is repeated up to three times before the stick is called slow, so a one-off slow measurement no longer warns.
+- **Time remaining** counts down during the analysis and shows "estimating" instead of a stale value when a long track (a DJ set) is analysed last.
+- **Fixed:** a title tag like `Artist – Title` with no artist tag no longer shows the artist twice.
+- **Fixed:** a track whose first detected beat fell a few milliseconds before the start of the file (seen with some 24-bit WAV files) was skipped with "argument out of range"; such beats and cues are now kept at 0.
+- **RaftTone mod:** the playlist order set on the deck (`MODPLORD.BIN`) is kept when the stick is written again.
+
 ## 1.1.1 - 2026
 - **Fixed: tracks overwriting each other on the stick.** File names on the stick are cut to 44 characters. Two files in the same folder that start with the same 44 characters (for example `... (Remix)` and `... (Dub Remix)`) got one path, so the second copy replaced the first and the Pre-gig check only showed a size error. Such files now get a short checksum at the end of the name; other names are unchanged, so older sticks are not affected.
 - **Characters forbidden on FAT/exFAT** (`\ / : * ? " < > |`) in file names are replaced with `_` on the stick, as was already done for folder names.

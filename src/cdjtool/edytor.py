@@ -12,6 +12,7 @@ import json
 import shutil
 import math
 import os
+import re
 import struct
 import sys
 import threading
@@ -72,15 +73,47 @@ def tag_pcob(tryb, wpisy):
             + struct.pack(">I", 0xFFFFFFFF) + body)
 
 
-def _pcp2(hot, ms, nazwa):
+# Kolory cue jak w eksporcie rekordboxa (PCP2): memory cue -> numer wiersza koloru (0x1c, 1..8 jak kolory utworow),
+# hot cue -> kod z palety odtwarzacza + bajty RGB po komentarzu. Kody i bajty z eksportow rekordboxa 6/7
+# (baken #248, DjManager #573). Hot cue bez koloru: kod 0 i 1A FF 00, jak zapisuje rekordbox.
+KOLORY_CUE = {
+    "pink": (1, 0x31, (0xFF, 0x00, 0xA1)),
+    "red": (2, 0x2A, (0xFF, 0x00, 0x17)),
+    "orange": (3, 0x26, (0xFF, 0x5E, 0x00)),
+    "yellow": (4, 0x20, (0xFF, 0xE8, 0x00)),
+    "green": (5, 0x16, (0x1A, 0xFF, 0x00)),
+    "aqua": (6, 0x09, (0x00, 0xE0, 0xFF)),
+    "blue": (7, 0x01, (0x00, 0x00, 0xFF)),
+    "purple": (8, 0x38, (0xB3, 0x00, 0xFF)),
+}
+# kolor z roli punktu (nazwy z cue.wyznacz), jak w popularnych schematach: start zielony, drop czerwony itd.
+KOLOR_ROLI = {"Start": "green", "Groove": "blue", "Drop": "red", "Break": "aqua", "Lift": "yellow", "Outro": "orange"}
+
+
+def kolor_cue(nazwa, kolor=None):
+    """Nazwa koloru (klucz KOLORY_CUE) albo None: jawny kolor ("" = bez koloru), inaczej z roli punktu."""
+    if kolor is not None:
+        return kolor if kolor in KOLORY_CUE else None
+    return KOLOR_ROLI.get((nazwa or "").strip())
+
+
+def _pcp2(hot, ms, nazwa, kolor=None):
+    """Wpis PCP2 jak w eksporcie Rekordboxa: 0x2c bajty + komentarz UTF-16BE + 44 bajty (kolor + zera)."""
     kom = (nazwa + "\x00").encode("utf-16-be") if nazwa else b""
-    wnetrze = (b"\x01\x00\x03\xe8" + struct.pack(">II", int(ms), 0xFFFFFFFF) + b"\x00" + b"\x01" + b"\x00" * 6
-               + struct.pack(">HH", 0, 0) + struct.pack(">I", len(kom)) + kom + b"\x00" * 44)
+    k = KOLORY_CUE.get(kolor_cue(nazwa, kolor))
+    wiersz = k[0] if (k and not hot) else 0
+    if hot:
+        kod, rgb = (k[1], k[2]) if k else (0, (0x1A, 0xFF, 0x00))
+        ogon = struct.pack(">BBBB", kod, *rgb) + b"\x00" * 40
+    else:
+        ogon = b"\x00" * 44
+    wnetrze = (b"\x01\x00\x03\xe8" + struct.pack(">II", int(ms), 0xFFFFFFFF) + struct.pack(">B", wiersz) + b"\x01"
+               + b"\x00" * 6 + struct.pack(">HH", 0, 0) + struct.pack(">I", len(kom)) + kom + ogon)
     return b"PCP2" + struct.pack(">II", 0x10, 0x10 + len(wnetrze)) + struct.pack(">I", hot) + wnetrze
 
 
 def tag_pco2(tryb, wpisy):
-    body = b"".join(_pcp2(hot, ms, nazwa) for hot, ms, nazwa in wpisy)
+    body = b"".join(_pcp2(*w) for w in wpisy)
     return b"PCO2" + struct.pack(">III", 0x14, 0x14 + len(body), tryb) + struct.pack(">HH", len(wpisy), 0) + body
 
 
@@ -130,6 +163,31 @@ def czytaj_cue(dane):
     return sorted(hot), sorted(set(pam)), nazwy
 
 
+def czytaj_kolory(dane):
+    """Kolory cue z PCO2: {"h<numer>": nazwa, "m<ms>": nazwa} (nazwy z KOLORY_CUE; bez koloru: brak klucza)."""
+    po_wierszu = {v[0]: k for k, v in KOLORY_CUE.items()}
+    po_kodzie = {v[1]: k for k, v in KOLORY_CUE.items()}
+    wyn = {}
+    for o, t, dl in tagi_anlz(dane):
+        if t != b"PCO2":
+            continue
+        tryb = struct.unpack(">I", dane[o + 12:o + 16])[0]
+        p = o + 0x14
+        while p + 0x2C <= o + dl and dane[p:p + 4] == b"PCP2":
+            dlw = struct.unpack(">I", dane[p + 8:p + 12])[0]
+            nr = struct.unpack(">I", dane[p + 12:p + 16])[0]
+            ms = struct.unpack(">I", dane[p + 20:p + 24])[0]
+            if tryb == 1 and nr > 0:
+                k = struct.unpack(">I", dane[p + 0x28:p + 0x2C])[0]
+                kod = dane[p + 0x2C + k] if p + 0x2C + k < p + dlw else 0
+                if kod in po_kodzie:
+                    wyn["h%d" % nr] = po_kodzie[kod]
+            elif dane[p + 0x1C] in po_wierszu:
+                wyn["m%d" % ms] = po_wierszu[dane[p + 0x1C]]
+            p += dlw
+    return wyn
+
+
 def waveform(ext):
     """Kolorowy waveform PWV5 (150 kolumn/s, 2 bajty) jako base64 albo niebieski PWV3 (1 bajt)."""
     for o, t, dl in tagi_anlz(ext):
@@ -170,10 +228,13 @@ def zbuduj_pliki(dat, ext, edycja):
     hot = sorted({int(n): int(ms) for n, ms in edycja.get("hot", []) if 1 <= int(n) <= 8 and int(ms) >= 0}.items())
     pam = sorted({int(ms) for ms in edycja.get("pamiec", []) if int(ms) >= 0})[:10]
     _, _, nazwy = czytaj_cue(ext)
-    hot_n = [(n, ms, nazwy.get((1, n, ms), "")) for n, ms in hot]
-    pam_n = [(0, ms, nazwy.get((0, 0, ms), "")) for ms in pam]
-    cue_dat = [tag_pcob(1, [(n, ms) for n, ms, _ in hot_n[:3]]), tag_pcob(0, [(0, ms) for _, ms, _ in pam_n])]
-    cue_ext = [tag_pcob(1, [(n, ms) for n, ms, _ in hot_n]), tag_pcob(0, [(0, ms) for _, ms, _ in pam_n]),
+    # kolory: z edycji ("" = bez koloru), inaczej jak w pliku (gdy punkt sie nie przesunal), inaczej z roli punktu
+    kolory = dict(czytaj_kolory(ext))
+    kolory.update(edycja.get("kolory") or {})
+    hot_n = [(n, ms, nazwy.get((1, n, ms), ""), kolory.get("h%d" % n)) for n, ms in hot]
+    pam_n = [(0, ms, nazwy.get((0, 0, ms), ""), kolory.get("m%d" % ms)) for ms in pam]
+    cue_dat = [tag_pcob(1, [(n, ms) for n, ms, _, _ in hot_n[:3]]), tag_pcob(0, [(0, ms) for _, ms, _, _ in pam_n])]
+    cue_ext = [tag_pcob(1, [(n, ms) for n, ms, _, _ in hot_n]), tag_pcob(0, [(0, ms) for _, ms, _, _ in pam_n]),
                tag_pco2(1, hot_n), tag_pco2(0, pam_n)]
     nowy_dat = _podmien(dat, {b"PQTZ": tag_pqtz(czasy, numery, tempa)}, cue_dat)
     nowy_ext = _podmien(ext, {b"PQT2": tag_pqt2(czasy, numery, tempa)}, cue_ext)
@@ -235,6 +296,10 @@ def zapisz_korekte(klucz, edycja):
             k[klucz] = {"beaty": [[round(float(b[0]), 6), int(b[1]), round(float(b[2]), 2)] for b in edycja["beaty"]],
                         "hot": [[int(n), int(ms)] for n, ms in edycja.get("hot", [])],
                         "pamiec": [int(ms) for ms in edycja.get("pamiec", [])]}
+            kol = {str(kk): (v if v in KOLORY_CUE else "") for kk, v in (edycja.get("kolory") or {}).items()
+                   if re.fullmatch(r"[hm]\d+", str(kk))}
+            if kol:
+                k[klucz]["kolory"] = kol
         p = plik_korekt()
         os.makedirs(os.path.dirname(p), exist_ok=True)
         tmp = p + ".tmp"
@@ -335,7 +400,7 @@ def utwor(root, track_id):
     beaty = czytaj_siatke(dat, ext)
     return {"id": f["id"], "tytul": s["title"], "sciezka": s["file_path"], "czas": f["duration"],
             "bpm": f["tempo"] / 100.0, "beaty": beaty, "hot": hot, "pamiec": pam,
-            "dynamiczna": len({round(b[2], 2) for b in beaty}) > 1, "waveform": waveform(ext),
+            "kolory": czytaj_kolory(ext), "dynamiczna": len({round(b[2], 2) for b in beaty}) > 1, "waveform": waveform(ext),
             "korekta": klucz_korekty(s["file_path"], f["file_size"]) in wczytaj_korekty()}
 
 

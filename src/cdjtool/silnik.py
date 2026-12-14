@@ -257,10 +257,12 @@ def _uzupelnij_z_nazw(sciezka, tytul, artysta, album):
     tytul, artysta, album = (tytul or "").strip(), (artysta or "").strip(), (album or "").strip()
     rok = 0
     if not artysta:
-        z = okladki.z_nazwy_pliku((tytul + ".x") if " - " in tytul else sciezka)
+        # "Artysta - Tytul" w samym tagu tytulu (takze z polpauza / pauza: "James Curd – I Know You")
+        w_tytule = bool(re.search(r"\s[-\u2013\u2014]\s", tytul))
+        z = okladki.z_nazwy_pliku((tytul + ".x") if w_tytule else sciezka)
         if z:
             artysta = z[0]
-            if not tytul or " - " in tytul:
+            if not tytul or w_tytule:
                 tytul = z[1]
     if not album and artysta:
         folder = unicodedata.normalize("NFC", os.path.basename(os.path.dirname(os.path.abspath(sciezka))))
@@ -1034,6 +1036,10 @@ def system_plikow(root):
     return ""
 
 
+PROG_WOLNEGO_ZAPISU_MB_S = 3.0
+PROB_TESTU_DYSKU = 3
+
+
 def test_dysku(root, folder, pliki, rozmiar=8 * 1024 * 1024):
     """Krotki test przed dluga analiza: zapis i odczyt probki na pendrive, odczyt kilku plikow zrodlowych, format.
     Zwraca {"zapis_mb_s", "fs", "ostrzezenia": [...]}; rzuca CDJError, gdy dysk nie nadaje sie do pracy."""
@@ -1041,15 +1047,25 @@ def test_dysku(root, folder, pliki, rozmiar=8 * 1024 * 1024):
     probka = os.urandom(1024 * 1024) * max(1, rozmiar // (1024 * 1024))
     tmp = os.path.join(root, ".cdj-tool-test.tmp")
     try:
-        t = time.time()
-        with open(tmp, "wb") as fh:
-            fh.write(probka)
-            fh.flush()
-            os.fsync(fh.fileno())
-        dt = max(time.time() - t, 1e-3)
-        with open(tmp, "rb") as fh:
-            zgodne = fh.read() == probka
-        wynik["zapis_mb_s"] = round(len(probka) / 1e6 / dt, 1)
+        # Jeden pomiar bywa zanizony (pendrive konczy zapis poprzedniego folderu z kolejki, porzadkuje pamiec):
+        # przy wyniku ponizej progu mierzymy jeszcze dwa razy i bierzemy najlepszy.
+        for proba in range(PROB_TESTU_DYSKU):
+            if proba:
+                time.sleep(1.0)
+            t = time.time()
+            with open(tmp, "wb") as fh:
+                fh.write(probka)
+                fh.flush()
+                os.fsync(fh.fileno())
+            dt = max(time.time() - t, 1e-3)
+            with open(tmp, "rb") as fh:
+                zgodne = fh.read() == probka
+            if not zgodne:
+                break
+            mb_s = round(len(probka) / 1e6 / dt, 1)
+            wynik["zapis_mb_s"] = max(wynik["zapis_mb_s"] or 0.0, mb_s)
+            if wynik["zapis_mb_s"] >= PROG_WOLNEGO_ZAPISU_MB_S:
+                break
     except OSError as e:
         raise CDJError("disk write test failed: %s" % e, code="DYSK_TEST", user_message=(
             "Test zapisu na pendrive nie powiódł się (%s). Sprawdź, czy dysk nie jest zablokowany do zapisu, czy ma "
@@ -1077,7 +1093,7 @@ def test_dysku(root, folder, pliki, rozmiar=8 * 1024 * 1024):
         wynik["ostrzezenia"].append(
             "Dysk ma format %s. CDJ-2000 czyta tylko FAT32 (i HFS+): odtwarzacz może nie zobaczyć tego nośnika. "
             "Sformatuj go w kroku 2 (to usuwa wszystkie pliki z dysku)." % fs.upper())
-    if wynik["zapis_mb_s"] is not None and wynik["zapis_mb_s"] < 3:
+    if wynik["zapis_mb_s"] is not None and wynik["zapis_mb_s"] < PROG_WOLNEGO_ZAPISU_MB_S:
         wynik["ostrzezenia"].append(
             "Bardzo wolny zapis na pendrive (%.1f MB/s): kopiowanie muzyki potrwa długo." % wynik["zapis_mb_s"])
     return wynik
@@ -1490,7 +1506,10 @@ class KopiarkaTla:
 # Pliki, ktore na pendrive zapisuje mod RaftTone v1.1 (siatka poprawiona na decku, bank hot cue D-F).
 # Wpisy sa przypisane do numeru katalogu analizy utworu (USBANLZ/Pxxx/<numer>), ktory zalezy tylko od sciezki
 # pliku na pendrive, wiec zostaja wazne po ponownym zapisie. CDJ Tool ich nie zmienia, takze przy zastapieniu PIONEER.
-PLIKI_MODA = ("MODGRID.BIN", "MODHCUE.BIN")
+# MODPLORD.BIN (mod v1.2): kolejnosc utworow w playlistach ustawiona na decku; mod sam dokleja nowe utwory na koncu.
+# pliki moda RaftTone i My Settings (ustawienia odtwarzacza) zostaja przy zastapieniu zawartosci pendrive'a
+PLIKI_MODA = ("MODGRID.BIN", "MODHCUE.BIN", "MODPLORD.BIN", "MYSETTING.DAT", "MYSETTING2.DAT", "DJMMYSETTING.DAT",
+              "DEVSETTING.DAT")
 
 
 def _czytaj_analize(u):
@@ -1821,6 +1840,14 @@ def _przetworz(a, emit):
     pioneer = os.path.join(root, "PIONEER")
     stary_pdb_sciezka = os.path.join(pioneer, "rekordbox", "export.pdb")
     scalaj = (not a.get("zastap_pioneer", False)) and os.path.isfile(stary_pdb_sciezka)
+    if os.path.isfile(stary_pdb_sciezka) and _na_wolumenie(root):
+        try:  # historia grania z decka: przy zastapieniu PIONEER znika z bazy, wiec najpierw na komputer
+            with open(stary_pdb_sciezka, "rb") as fh:
+                hist = pw.zapisz_historie(fh.read(), root)
+            if hist:
+                emit({"typ": "log", "tekst": "Historia grania z decka (%d sesji) zapisana w: %s" % (hist[1], hist[0])})
+        except Exception:
+            pass
     lib = {"utwory": [], "artysci": [], "albumy": [], "drzewo": [], "wpisy": []}
     if scalaj:
         try:

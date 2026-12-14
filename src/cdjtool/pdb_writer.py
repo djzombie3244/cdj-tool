@@ -5,6 +5,10 @@ społeczności (Deep Symmetry). Tabele statyczne (kolory, kolumny, historia itd.
 są kopiowane z wzorca, a tabele z danymi (utwory, artyści, albumy, playlisty)
 budowane od zera.
 """
+import datetime
+import hashlib
+import os
+import re
 import struct
 
 PL = 4096
@@ -355,3 +359,76 @@ def czytaj_biblioteke(data):
             okladki.append((struct.unpack("<I", r[:4])[0], dstr_decode(r, 4)))
     return {"utwory": utwory, "artysci": artysci, "albumy": albumy, "drzewo": drzewo, "wpisy": wpisy,
             "klucze": klucze, "okladki": okladki}
+
+
+# ------------------------------------------------- historia grania z decka ----
+TYPE_HISTORY_PLAYLISTS, TYPE_HISTORY_ENTRIES = 11, 12
+
+
+def czytaj_historie(data):
+    """Historia grania zapisana przez odtwarzacz w export.pdb (tabele 11 i 12): lista sesji
+    [{"nazwa": "HISTORY 001", "utwory": [{"artysta", "tytul", "bpm", "sciezka"}]}] w kolejnosci grania.
+    Pusta lista, gdy historii nie ma albo baza jej nie obsluguje."""
+    w = Wzorzec(data)
+    if TYPE_HISTORY_PLAYLISTS not in w.tabs or TYPE_HISTORY_ENTRIES not in w.tabs:
+        return []
+    sesje = {}
+    for r in _wiersze_tabeli(w, TYPE_HISTORY_PLAYLISTS):
+        if len(r) >= 5:
+            sesje[struct.unpack("<I", r[:4])[0]] = dstr_decode(r, 4)
+    if not sesje:
+        return []
+    wpisy = {}
+    for r in _wiersze_tabeli(w, TYPE_HISTORY_ENTRIES):
+        if len(r) >= 12:
+            tid, pid, idx = struct.unpack("<III", r[:12])
+            wpisy.setdefault(pid, []).append((idx, tid))
+    try:
+        lib = czytaj_biblioteke(data)
+    except Exception:
+        lib = {"utwory": [], "artysci": []}
+    art = dict(lib.get("artysci", []))
+    utw = {f["id"]: {"artysta": art.get(f["artist"], ""), "tytul": s["title"], "bpm": f["tempo"] / 100.0,
+                     "sciezka": s["file_path"]} for f, s in lib.get("utwory", [])}
+    wyn = []
+    for pid in sorted(sesje):
+        lista = [utw.get(tid, {"artysta": "", "tytul": "#%d" % tid, "bpm": 0.0, "sciezka": ""})
+                 for _, tid in sorted(wpisy.get(pid, []))]
+        if lista:
+            wyn.append({"nazwa": sesje[pid], "utwory": lista})
+    return wyn
+
+
+def historia_jako_tekst(sesje):
+    """(txt, csv) historii grania: sesje po kolei, utwory w kolejnosci grania."""
+    txt, csv = [], ["sesja;nr;artysta;tytul;bpm;plik"]
+    for s in sesje:
+        txt.append(s["nazwa"])
+        for i, u in enumerate(s["utwory"], 1):
+            txt.append("%2d. %s%s%s" % (i, u["artysta"], " - " if u["artysta"] else "", u["tytul"]))
+            pola = [s["nazwa"], str(i), u["artysta"], u["tytul"], "%.2f" % u["bpm"], u["sciezka"]]
+            csv.append(";".join('"%s"' % x.replace('"', '""') if (";" in x or '"' in x) else x for x in pola))
+        txt.append("")
+    return "\n".join(txt).rstrip() + "\n", "\n".join(csv) + "\n"
+
+
+def zapisz_historie(dane_pdb, korzen):
+    """Historia grania z decka (z export.pdb) do Dokumenty/CDJ-Tool-historia, zanim baza zostanie nadpisana.
+    Zwraca (folder, liczba sesji) albo None, gdy historii nie ma. Ta sama historia nie jest zapisywana dwa razy."""
+    sesje = czytaj_historie(dane_pdb)
+    if not sesje:
+        return None
+    txt, csv = historia_jako_tekst(sesje)
+    skrot = hashlib.sha1(csv.encode("utf-8")).hexdigest()[:8]
+    nazwa = re.sub(r'[/\\]', "_", os.path.basename(korzen.rstrip("/")) or "pendrive")
+    baza = os.path.join(os.path.expanduser("~"), "Documents", "CDJ-Tool-historia")
+    for istn in (os.listdir(baza) if os.path.isdir(baza) else []):
+        if istn.endswith("_" + skrot):
+            return os.path.join(baza, istn), len(sesje)
+    cel = os.path.join(baza, "%s_%s_%s" % (nazwa, datetime.datetime.now().strftime("%Y-%m-%d_%H-%M"), skrot))
+    os.makedirs(cel, exist_ok=True)
+    with open(os.path.join(cel, "historia.txt"), "w", encoding="utf-8") as fh:
+        fh.write(txt)
+    with open(os.path.join(cel, "historia.csv"), "w", encoding="utf-8-sig") as fh:
+        fh.write(csv)
+    return cel, len(sesje)

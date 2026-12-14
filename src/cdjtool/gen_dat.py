@@ -438,8 +438,9 @@ def _takt_z_sieci(y, bpm, faza, takt_zapas, ile_okien=None):
         ile_okien = NET_OKIEN
     # 1, 2, potem od razu 8 okien (utwor 13 wzorca: 8 okien = zgodnosc 0,53, blad 20 ms, polowa czasu calego
     # utworu); caly utwor tylko gdy i to nie wystarcza
+    pam = {}  # spektrogram i okna sieci policzone w poprzednim kroku nie sa liczone drugi raz
     for k in ([ile_okien, 2 * ile_okien, 8 * ile_okien, None] if ile_okien else [None]):
-        wynik = _glosowanie_sieci(y, bpm, faza, BT, k)
+        wynik = _glosowanie_sieci(y, bpm, faza, BT, k, pam)
         if "siec_blad" in wynik:
             return wynik
         g_ = wynik["takt_glosy"]
@@ -468,8 +469,8 @@ def _skupienie_beatow(d, okres):
     return przes, float(np.mean(np.abs(d - przes) < 0.025))
 
 
-def _glosowanie_sieci(y, bpm, faza, BT, ile_okien):
-    r = BT.analizuj(y, ile_okien)
+def _glosowanie_sieci(y, bpm, faza, BT, ile_okien, pam=None):
+    r = BT.analizuj(y, ile_okien, pam)
     bt, bd = r["beaty"], r["takty"]
     okres = 60.0 / bpm
     if len(bt) < 16 or len(bd) < 8:
@@ -915,6 +916,19 @@ class _Siatka(np.ndarray):
         self.tempa = getattr(obj, "tempa", None)
 
 
+def bez_ujemnych(czasy_s):
+    """Siatka bez beatow przed poczatkiem pliku (np. Beat This! czasem stawia pierwszy beat kilka ms przed zerem;
+    czas beatu jest w ANLZ liczba bez znaku). Numery taktu i tempa beatow zostaja przy swoich beatach."""
+    if czasy_s is None or not len(czasy_s) or float(czasy_s[0]) * 1000.0 >= 0:
+        return czasy_s
+    m = np.asarray(czasy_s) * 1000.0 + 1e-6 >= 0
+    wyn = np.asarray(czasy_s)[m].view(_Siatka)
+    for atr in ("numery", "tempa"):
+        v = getattr(czasy_s, atr, None)
+        setattr(wyn, atr, np.asarray(v)[m] if v is not None and len(v) == len(m) else v)
+    return wyn
+
+
 def _bpm100_beatow(czasy_s, bpm):
     tempa = getattr(czasy_s, "tempa", None)
     if tempa is not None and len(tempa) == len(czasy_s):
@@ -1141,17 +1155,48 @@ def tag_pcob(tryb, wpisy):
             + struct.pack(">I", pamiec) + body)
 
 
-def _pcp2(hot, ms, nazwa):
+# Kolory cue jak w eksporcie rekordboxa (PCP2): memory cue -> numer wiersza koloru (0x1c, 1..8 jak kolory utworow),
+# hot cue -> kod z palety odtwarzacza + bajty RGB po komentarzu. Kody i bajty z eksportow rekordboxa 6/7
+# (baken #248, DjManager #573). Hot cue bez koloru: kod 0 i 1A FF 00, jak zapisuje rekordbox.
+KOLORY_CUE = {
+    "pink": (1, 0x31, (0xFF, 0x00, 0xA1)),
+    "red": (2, 0x2A, (0xFF, 0x00, 0x17)),
+    "orange": (3, 0x26, (0xFF, 0x5E, 0x00)),
+    "yellow": (4, 0x20, (0xFF, 0xE8, 0x00)),
+    "green": (5, 0x16, (0x1A, 0xFF, 0x00)),
+    "aqua": (6, 0x09, (0x00, 0xE0, 0xFF)),
+    "blue": (7, 0x01, (0x00, 0x00, 0xFF)),
+    "purple": (8, 0x38, (0xB3, 0x00, 0xFF)),
+}
+# kolor z roli punktu (nazwy z cue.wyznacz), jak w popularnych schematach: start zielony, drop czerwony itd.
+KOLOR_ROLI = {"Start": "green", "Groove": "blue", "Drop": "red", "Break": "aqua", "Lift": "yellow", "Outro": "orange"}
+
+
+def kolor_cue(nazwa, kolor=None):
+    """Nazwa koloru (klucz KOLORY_CUE) albo None: jawny kolor ("" = bez koloru), inaczej z roli punktu."""
+    if kolor is not None:
+        return kolor if kolor in KOLORY_CUE else None
+    return KOLOR_ROLI.get((nazwa or "").strip())
+
+
+def _pcp2(hot, ms, nazwa, kolor=None):
     """Wpis PCP2 jak w eksporcie Rekordboxa: 0x2c bajty + komentarz UTF-16BE + 44 bajty (kolor + zera)."""
     kom = (nazwa + "\x00").encode("utf-16-be") if nazwa else b""
-    wnetrze = (b"\x01\x00\x03\xe8" + struct.pack(">II", int(ms), 0xFFFFFFFF) + b"\x00" + b"\x01" + b"\x00" * 6
-               + struct.pack(">HH", 0, 0) + struct.pack(">I", len(kom)) + kom + b"\x00" * 44)
+    k = KOLORY_CUE.get(kolor_cue(nazwa, kolor))
+    wiersz = k[0] if (k and not hot) else 0
+    if hot:
+        kod, rgb = (k[1], k[2]) if k else (0, (0x1A, 0xFF, 0x00))
+        ogon = struct.pack(">BBBB", kod, *rgb) + b"\x00" * 40
+    else:
+        ogon = b"\x00" * 44
+    wnetrze = (b"\x01\x00\x03\xe8" + struct.pack(">II", int(ms), 0xFFFFFFFF) + struct.pack(">B", wiersz) + b"\x01"
+               + b"\x00" * 6 + struct.pack(">HH", 0, 0) + struct.pack(">I", len(kom)) + kom + ogon)
     return b"PCP2" + struct.pack(">II", 0x10, 0x10 + len(wnetrze)) + struct.pack(">I", hot) + wnetrze
 
 
 def tag_pco2(tryb, wpisy):
-    """PCO2: wpisy [(numer, ms, nazwa)]."""
-    body = b"".join(_pcp2(hot, ms, nazwa) for hot, ms, nazwa in wpisy)
+    """PCO2: wpisy [(numer, ms, nazwa)] albo [(numer, ms, nazwa, kolor)]."""
+    body = b"".join(_pcp2(*w) for w in wpisy)
     return (b"PCO2" + struct.pack(">III", 0x14, 0x14 + len(body), tryb) + struct.pack(">HH", len(wpisy), 0) + body)
 
 
@@ -1179,9 +1224,10 @@ def hot_z_pliku(dane):
 
 
 def listy_cue(cue):
-    """Z wyniku cue.wyznacz: (hot [(nr, ms, nazwa)], pamiec [(0, ms, nazwa)])."""
-    hot = [(i + 1, ms, nazwa) for i, (ms, nazwa) in enumerate(cue.get("hot", [])[:8])]
-    pam = [(0, ms, nazwa) for ms, nazwa in cue.get("pamiec", [])[:10]]
+    """Z wyniku cue.wyznacz: (hot [(nr, ms, nazwa)], pamiec [(0, ms, nazwa)]). Czas przed poczatkiem pliku -> 0
+    (pole bez znaku w ANLZ; ujemna wartosc przerywala zapis utworu)."""
+    hot = [(i + 1, max(0, ms), nazwa) for i, (ms, nazwa) in enumerate(cue.get("hot", [])[:8])]
+    pam = [(0, max(0, ms), nazwa) for ms, nazwa in cue.get("pamiec", [])[:10]]
     return hot, pam
 
 
@@ -1248,6 +1294,7 @@ def zbuduj_2ex(sciezka_na_pendrive, cechy):
 
 def zbuduj_ext(sciezka_na_pendrive, y, dlugosc_s, czasy_s=None, bpm=None, cechy=None, cue=None):
     """Zbuduj plik .EXT (PPTH, PWV3, cue, PQT2, kolorowy waveform PWV5/PWV4)."""
+    czasy_s = bez_ujemnych(czasy_s)
     NAGLOWEK_PMAI = bytes.fromhex("504d41490000001c00000000" "00000001000100000001000000000000")
     raw = (sciezka_na_pendrive + "\x00").encode("utf-16-be")
     ppth = b"PPTH" + struct.pack(">III", 16, 16 + len(raw), len(raw)) + raw
@@ -1275,6 +1322,7 @@ def zbuduj_dat(sciezka_na_pendrive: str, bpm: float, czasy_s: np.ndarray,
                y: np.ndarray, dlugosc_s: float, total_probek: int,
                pwav_wynik=None, cue=None) -> bytes:
     """Zbuduj plik .DAT."""
+    czasy_s = bez_ujemnych(czasy_s)
     pwav, wys = pwav_wynik if pwav_wynik is not None else tag_pwav(y, dlugosc_s)
     
     NAGLOWEK_PMAI = bytes.fromhex("504d41490000001c00000000" "00000001000100000001000000000000")

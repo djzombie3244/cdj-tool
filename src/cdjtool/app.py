@@ -700,7 +700,11 @@ def szacuj_koniec(job):
         return None, "kopiowanie"
     n, i = job.get("n") or 0, job.get("an_zrobione", 0)
     if job.get("t_an") and i >= 1 and n:
-        return (teraz - job["t_an"]) * (n - i) / i, "analiza"
+        t_ost = job.get("t_an_ost") or teraz
+        # odliczanie od ostatniego postepu; gdy czas minal (np. dlugi set na koncu), lepiej "szacuje"
+        # niz stale "ok. 5 s" przez kilka minut
+        zostalo = (t_ost - job["t_an"]) * (n - i) / i - (teraz - t_ost)
+        return (zostalo if zostalo > 0 else None), "analiza"
     return None, "analiza"
 
 
@@ -729,6 +733,7 @@ def obsluz(job, ev):
             job["etap"] += " · skopiowano w tle: %d" % ev["w_tle"]
         job["postep"] = ev["i"] / max(1, ev["n"]) * _waga(job)
         job["an_zrobione"] = ev["i"]
+        job["t_an_ost"] = time.time()
     elif t == "utwor_blad":
         job["bledow_razem"] = job.get("bledow_razem", 0) + 1
         if len(job["bledy"]) < 100:
@@ -1068,6 +1073,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not start_raportu(p):
                     return self._wyslij(409, {"blad": "Trwa inne zadanie. Poczekaj na koniec."})
                 return self._wyslij(200, {"ok": True})
+            if sciezka in ("/api/mysettings/czytaj", "/api/mysettings/zapisz"):
+                # My Settings: ustawienia odtwarzacza (UTILITY) zapisane na pendrive, jak eksportuje je rekordbox
+                import mysettings
+                p = os.path.abspath(dane.get("pendrive", ""))
+                if not jest_wolumin(p) or not os.path.isdir(p):
+                    return self._wyslij(400, {"blad": "Wybierz pendrive."})
+                if sciezka == "/api/mysettings/zapisz":
+                    with LOCK:
+                        if STAN["job"].get("stan") == "trwa":
+                            return self._wyslij(409, {"blad": "Poczekaj, aż skończy się zapis pendrive'a."})
+                    try:
+                        mysettings.zapisz(p, dict(dane.get("ustawienia") or {}))
+                    except (OSError, ValueError) as e:
+                        return self._wyslij(400, {"blad": "Nie udało się zapisać ustawień: %s" % e})
+                wartosci, sa = mysettings.czytaj(p)
+                return self._wyslij(200, {"wartosci": wartosci, "sa": sa, "domyslne": mysettings.domyslne(),
+                                          "pola": [[n, list(m)] for n, (_, _, m) in mysettings.POLA.items()]})
+            if sciezka in ("/api/historia", "/api/historia/zapisz"):
+                # historia grania zapisana przez deck w export.pdb (sesje HISTORY 001, 002...)
+                import pdb_writer
+                p = os.path.abspath(dane.get("pendrive", ""))
+                pdb_p = os.path.join(p, "PIONEER", "rekordbox", "export.pdb")
+                if not os.path.isfile(pdb_p):
+                    return self._wyslij(400, {"blad": "Na tym pendrivie nie ma jeszcze biblioteki CDJ Tool."})
+                with open(pdb_p, "rb") as fh:
+                    dane_pdb = fh.read()
+                try:
+                    sesje = pdb_writer.czytaj_historie(dane_pdb)
+                except Exception as e:
+                    return self._wyslij(400, {"blad": "Nie mogę odczytać historii (%s)." % e})
+                wyn = {"sesje": sesje, "tekst": pdb_writer.historia_jako_tekst(sesje)[0] if sesje else ""}
+                if sciezka == "/api/historia/zapisz" and sesje:
+                    try:
+                        wyn["folder"] = pdb_writer.zapisz_historie(dane_pdb, p)[0]
+                    except OSError as e:
+                        return self._wyslij(400, {"blad": "Nie udało się zapisać historii: %s" % e})
+                return self._wyslij(200, wyn)
             if sciezka == "/api/wysun":
                 p = os.path.abspath(dane.get("sciezka", ""))
                 if not jest_wolumin(p) or not os.path.isdir(p):
