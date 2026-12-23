@@ -27,7 +27,7 @@ def _energie_taktow(cechy, poczatki_s, koniec_s):
     return nisko, calosc
 
 
-HOT_ILE = 6  # A-F: tyle pokazuje mod RaftTone v1.1
+HOT_ILE = 8  # A-H: mod RaftTone 1.2.6 ma osiem hot cue jak CDJ-3000 (banki A-C, D-F, G-H i pasek NEEDLE SEARCH)
 
 
 def wyznacz(cechy, czasy_s, numery, dlugosc_s):
@@ -38,7 +38,7 @@ def wyznacz(cechy, czasy_s, numery, dlugosc_s):
 
 
 def _uzupelnij_hot(wyn, czasy_s, numery, ile=HOT_ILE):
-    """Komplet hot cue A-F: mod RaftTone v1.1 zawiesza player, gdy w banku D-F jest pusty slot i probuje go
+    """Komplet hot cue A-H (dawniej A-F): mod RaftTone v1.1 zawiesza player, gdy w banku D-F jest pusty slot i probuje go
     zapisac (test na decku 2026-11-05). Brakujace punkty biora sie z memory cue i z poczatkow fraz (co 16 taktow),
     za kazdym razem najdalszy od juz wybranych; dochodza na koncu listy, wiec wczesniejsze litery sie nie zmieniaja."""
     hot = list(wyn.get("hot", []))[:ile]
@@ -166,7 +166,7 @@ def _wyznacz(cechy, czasy_s, numery, dlugosc_s):
             if w > G and all(abs(w - frazy[j]) >= MIN_ODSTEP for j, _ in wybrane) and all(abs(wms - t) > 1000 for t, _ in pam):
                 pam.append((wms, "Warn"))
             break
-    # hot (najwyzej 6: A-F, tyle pokazuje mod RaftTone v1.1; zwykly CDJ-2000 ma 3 pady A-C):
+    # hot (najwyzej 8: A-H jak mod RaftTone 1.2.6 i CDJ-3000; zwykly CDJ-2000 ma 3 pady A-C, czyta tylko A-C z .DAT):
     # A = zawsze pierwszy beat siatki (glowny punkt CUE: CDJ ustawia sie tam po zaladowaniu, jak w Rekordboksie);
     # dalej po kolei w czasie: groove (wejscie miksu), pierwszy drop, pierwszy break, outro, ostatni drop, ostatni break.
     # Kandydaci wg waznosci; drugie wystapienia sa zawsze pozniejsze, wiec A-C sa takie jak wczesniej.
@@ -186,7 +186,11 @@ def _wyznacz(cechy, czasy_s, numery, dlugosc_s):
         kandydaci.append((ms(drops[-1][0]), "Drop 2"))
     if len(brks) > 1:
         kandydaci.append((ms(brks[-1][0]), "Break 2"))
-    hot = [(pierwszy_ms, "Start")] + kandydaci[:5]
+    # G-H (mod 1.2.6): pierwsze wejscie (Lift), gdy drop nie jest juz liftem, i ostatni drop przed outro
+    lifts = [(i, t) for i, t in wybrane if t == "Lift"]
+    if lifts and drops and drops[0][1] != "Lift":
+        kandydaci.append((ms(lifts[0][0]), "Lift"))
+    hot = [(pierwszy_ms, "Start")] + kandydaci[:HOT_ILE - 1]
     # bez duplikatow czasu
     def uniq(lst):
         wyj, widziane = [], set()
@@ -197,5 +201,5 @@ def _wyznacz(cechy, czasy_s, numery, dlugosc_s):
         return wyj
     hot = [hot[0]] + sorted(hot[1:])  # A = pierwszy beat, dalsze po kolei w czasie
     wyn["pamiec"] = uniq(sorted(pam))[:8]  # starsze CDJ ladujq ograniczona liczbe; zostaje <= 8
-    wyn["hot"] = uniq(hot)[:6]
+    wyn["hot"] = uniq(hot)[:HOT_ILE]
     return wyn

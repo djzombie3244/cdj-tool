@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0 - 2026
+- **Eight hot cues A–H** for the RaftTone mod 1.2.6 (and players with eight pads such as the CDJ-2000NXS2 and CDJ-3000): the analysis now sets up to eight hot cues instead of six. The extra points are the first lift before the drop and phrase starts, in time order, so some letters move compared with 1.2.0. A short track can still get six. A CDJ-2000 with stock firmware reads A–C as before. The first write after the update analyses the tracks again (the analysis cache is renewed).
+- **Editor:** hot cues G and H can be set, moved, coloured and deleted like A–F.
+- **Support the project:** a voluntary Buy Me a Coffee link (buymeacoffee.com/cdjtool) in the README, on the project page and as GitHub's Sponsor button. It unlocks nothing; the app stays free.
+
 ## 1.2.0 - 2026
 - **Player settings on the stick (My Settings)** (*Tools*): choose PLAY MODE, HOT CUE AUTO LOAD, QUANTIZE, MASTER TEMPO, TEMPO RANGE, BEAT JUMP and other UTILITY settings and write them to the stick as the `MYSETTING.DAT` files rekordbox exports. A CDJ-2000 with the RaftTone mod 1.2+ loads them with MENU/UTILITY → MY SETTINGS → LOAD (or by itself with AUTO LOAD MY SETTINGS); CDJ-2000NXS2 and CDJ-3000 read them too. They stay on the stick when its contents are replaced.
 - **Coloured cues:** hot cues and memory cues get rekordbox colours from their role (start green, groove blue, drop red, break aqua, lift yellow, outro orange); players and mods that show cue colours display them. In the editor, click a cue's letter to change its colour.

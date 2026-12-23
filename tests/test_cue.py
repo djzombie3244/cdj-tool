@@ -41,7 +41,7 @@ def test_granice_sekcji():
         t = _ms(pam, nazwa)
         assert t, "brak memory cue " + nazwa
         assert abs(t[0] / 1000 - g[klucz]) < 0.05, (nazwa, t[0], g[klucz])
-    assert len(hot) == 6 and abs(hot[0][0] / 1000 - PIERWSZY) < 0.05
+    assert 6 <= len(hot) <= 8 and abs(hot[0][0] / 1000 - PIERWSZY) < 0.05
     assert len(pam) <= 8
 
 

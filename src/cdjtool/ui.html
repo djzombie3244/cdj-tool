@@ -1082,7 +1082,7 @@ function edOdswiez() {
   if (!ed) return;
   $("edBpm").value = edBpmGlowne().toFixed(2);
   const hot = new Map(ed.hot.map(h => [h[0], h[1]]));
-  $("edHotLista").innerHTML = [1, 2, 3, 4, 5, 6].map(n => {
+  $("edHotLista").innerHTML = [1, 2, 3, 4, 5, 6, 7, 8].map(n => {
     const ms = hot.get(n);
     return `<div class="edcue"><span class="lit" data-kol="h${n}" title="${esc(t("edColorHint"))}" style="cursor:pointer;background:${edKolor("h" + n) || KOLORY_HOT[n - 1]}">${edLiterka(n)}</span>` +
       (ms != null ? `<span class="t" data-sk="${ms}">${edFmt(ms / 1000)}</span>` : `<span class="t m" style="color:var(--muted)">—</span>`) +
